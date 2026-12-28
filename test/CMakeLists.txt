@@ -43,9 +43,20 @@ if(CPPPROPERTY_BUILD_TEST)
     add_executable("${PROJECT_NAME}_test" test.cpp)
     target_link_libraries("${PROJECT_NAME}_test" PRIVATE ${PROJECT_NAME} GTest::gtest GTest::gtest_main)
 
+    add_executable("${PROJECT_NAME}_odr_test" odr_a.cpp odr_b.cpp)
+    target_link_libraries("${PROJECT_NAME}_odr_test" PRIVATE ${PROJECT_NAME} GTest::gtest GTest::gtest_main)
+    # The test needs two separate translation units
+    set_target_properties("${PROJECT_NAME}_odr_test" PROPERTIES UNITY_BUILD OFF)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # -Wodr compares types across translation units only with -flto
+        target_compile_options("${PROJECT_NAME}_odr_test" PRIVATE -flto -Werror=odr)
+        target_link_options("${PROJECT_NAME}_odr_test" PRIVATE -flto -Werror=odr)
+    endif()
+
     # add google test
     include(GoogleTest)
     gtest_discover_tests("${PROJECT_NAME}_test")
+    gtest_discover_tests("${PROJECT_NAME}_odr_test")
 endif()
 
 if(CPPPROPERTY_BUILD_BENCH)

@@ -20,648 +20,644 @@
 
 namespace cpp_property
 {
-    namespace  // NOLINT
+    namespace detail
     {
-        namespace detail
+        template <typename Func>
+        concept function_castable = requires(Func f) { std::function{f}; };
+
+        template <function_castable T>
+        class function_traits
         {
-            template <typename Func>
-            concept function_castable = requires(Func f) { std::function{f}; };
+            template <typename R, typename... As>
+            static std::tuple<As...> args(std::function<R(As...)>);
+            template <typename R, typename... As>
+            static R result(std::function<R(As...)>);
 
-            template <function_castable T>
-            class function_traits
+        public:
+            using return_type = decltype(result(std::function{std::declval<T>()}));
+            using argument_types = decltype(args(std::function{std::declval<T>()}));
+        };
+
+        template <typename Func>
+        concept getter_function = function_castable<Func> && requires {
+            requires (!std::same_as<void, typename function_traits<Func>::return_type>) &&
+                         (std::tuple_size_v<typename function_traits<Func>::argument_types> == 0);
+        };
+
+        template <typename Func>
+        concept setter_function = function_castable<Func> && requires {
+            requires std::same_as<void, typename function_traits<Func>::return_type> &&
+                         (std::tuple_size_v<typename function_traits<Func>::argument_types> == 1);
+        };
+
+        template <typename OuterReturnType, typename InnerReturnType>
+        constexpr auto is_dangling_reference =
+            std::is_reference_v<OuterReturnType> && !std::is_reference_v<InnerReturnType>;
+
+        template <typename, std::size_t = 2 * sizeof(void*)>
+        class small_function;
+
+        template <typename R, typename... As, std::size_t StorageSize>
+        class small_function<R(As...), StorageSize>
+        {
+            using Storage = std::aligned_storage_t<StorageSize, alignof(void*)>;
+
+            Storage storage_;
+            void* entity_ = nullptr;
+            R (*invoke_)(void*, As&&...) = nullptr;
+            void (*destroy_)(void*) noexcept = nullptr;
+
+            template <typename Func>
+            static constexpr auto can_store_inline = sizeof(Func) <= StorageSize && alignof(Func) <= alignof(Storage);
+
+        public:
+            small_function() noexcept {}
+            small_function(const small_function&) = delete;
+            small_function(small_function&&) = delete;
+            small_function& operator=(const small_function&) = delete;
+            small_function& operator=(small_function&&) = delete;
+
+            template <typename Func>
+            requires (!std::same_as<std::remove_cvref_t<Func>, small_function>) &&
+                     std::invocable<std::remove_cvref_t<Func>&, As...> &&
+                     (std::is_void_v<R> ||
+                      std::convertible_to<std::invoke_result_t<std::remove_cvref_t<Func>&, As...>, R>)
+            small_function(Func&& func)
             {
-                template <typename R, typename... As>
-                static std::tuple<As...> args(std::function<R(As...)>);
-                template <typename R, typename... As>
-                static R result(std::function<R(As...)>);
-
-            public:
-                using return_type = decltype(result(std::function{std::declval<T>()}));
-                using argument_types = decltype(args(std::function{std::declval<T>()}));
-            };
-
-            template <typename Func>
-            concept getter_function = function_castable<Func> && requires {
-                requires (!std::same_as<void, typename function_traits<Func>::return_type>) &&
-                             (std::tuple_size_v<typename function_traits<Func>::argument_types> == 0);
-            };
-
-            template <typename Func>
-            concept setter_function = function_castable<Func> && requires {
-                requires std::same_as<void, typename function_traits<Func>::return_type> &&
-                             (std::tuple_size_v<typename function_traits<Func>::argument_types> == 1);
-            };
-
-            template <typename OuterReturnType, typename InnerReturnType>
-            constexpr auto is_dangling_reference =
-                std::is_reference_v<OuterReturnType> && !std::is_reference_v<InnerReturnType>;
-
-            template <typename, std::size_t = 2 * sizeof(void*)>
-            class small_function;
-
-            template <typename R, typename... As, std::size_t StorageSize>
-            class small_function<R(As...), StorageSize>
-            {
-                using Storage = std::aligned_storage_t<StorageSize, alignof(void*)>;
-
-                Storage storage_;
-                void* entity_ = nullptr;
-                R (*invoke_)(void*, As&&...) = nullptr;
-                void (*destroy_)(void*) noexcept = nullptr;
-
-                template <typename Func>
-                static constexpr auto can_store_inline =
-                    sizeof(Func) <= StorageSize && alignof(Func) <= alignof(Storage);
-
-            public:
-                small_function() noexcept {}
-                small_function(const small_function&) = delete;
-                small_function(small_function&&) = delete;
-                small_function& operator=(const small_function&) = delete;
-                small_function& operator=(small_function&&) = delete;
-
-                template <typename Func>
-                requires (!std::same_as<std::remove_cvref_t<Func>, small_function>) &&
-                         std::invocable<std::remove_cvref_t<Func>&, As...> &&
-                         (std::is_void_v<R> ||
-                          std::convertible_to<std::invoke_result_t<std::remove_cvref_t<Func>&, As...>, R>)
-                small_function(Func&& func)
+                using Function = std::remove_cvref_t<Func>;
+                if constexpr (can_store_inline<Function>)
                 {
-                    using Function = std::remove_cvref_t<Func>;
-                    if constexpr (can_store_inline<Function>)
+                    entity_ = ::new (static_cast<void*>(&storage_)) Function(std::forward<Func>(func));
+                    destroy_ = [](void* entity) noexcept { static_cast<Function*>(entity)->~Function(); };
+                }
+                else
+                {
+                    entity_ = new Function(std::forward<Func>(func));
+                    destroy_ = [](void* entity) noexcept { delete static_cast<Function*>(entity); };
+                }
+
+                invoke_ = [](void* entity, As&&... args) -> R {
+                    if constexpr (std::is_void_v<R>)
                     {
-                        entity_ = ::new (static_cast<void*>(&storage_)) Function(std::forward<Func>(func));
-                        destroy_ = [](void* entity) noexcept { static_cast<Function*>(entity)->~Function(); };
+                        std::invoke(*static_cast<Function*>(entity), std::forward<As>(args)...);
                     }
                     else
                     {
-                        entity_ = new Function(std::forward<Func>(func));
-                        destroy_ = [](void* entity) noexcept { delete static_cast<Function*>(entity); };
+                        return std::invoke(*static_cast<Function*>(entity), std::forward<As>(args)...);
                     }
+                };
+            }
 
-                    invoke_ = [](void* entity, As&&... args) -> R {
-                        if constexpr (std::is_void_v<R>)
-                        {
-                            std::invoke(*static_cast<Function*>(entity), std::forward<As>(args)...);
-                        }
-                        else
-                        {
-                            return std::invoke(*static_cast<Function*>(entity), std::forward<As>(args)...);
-                        }
-                    };
-                }
-
-                ~small_function()
-                {
-                    if (destroy_) destroy_(entity_);
-                }
-
-                explicit operator bool() const noexcept { return invoke_ != nullptr; }
-
-                R operator()(As... args) const
-                {
-                    if (!invoke_) throw std::bad_function_call();
-                    return invoke_(entity_, std::forward<As>(args)...);
-                }
-            };
-
-            template <setter_function Func>
-            using setter_argument_type = std::tuple_element_t<0, typename function_traits<Func>::argument_types>;
-            template <getter_function Func>
-            using getter_return_type = typename function_traits<Func>::return_type;
-
-            template <typename, typename, typename>
-            class property_base;
-
-            template <class Derived>
-            concept base_of_property =
-                requires(Derived d) { []<typename X, typename Y, typename Z>(const property_base<X, Y, Z>&) {}(d); };
-
-            template <class T>
-            concept not_base_of_property = (!base_of_property<T>);
-
-            template <typename DerivedType, typename ReturnType, typename ArgumentType>
-            class property_base
+            ~small_function()
             {
-                [[nodiscard]] const DerivedType& derived() const& noexcept
-                {
-                    return static_cast<const DerivedType&>(*this);
-                }
-                DerivedType& derived() & noexcept { return static_cast<DerivedType&>(*this); }
-                DerivedType&& derived() && noexcept { return static_cast<DerivedType&&>(*this); }
+                if (destroy_) destroy_(entity_);
+            }
 
-                static constexpr auto has_getter = !std::same_as<void, ReturnType>;
-                static constexpr auto has_setter = !std::same_as<void, ArgumentType>;
+            explicit operator bool() const noexcept { return invoke_ != nullptr; }
 
-            protected:
-                property_base() = default;
+            R operator()(As... args) const
+            {
+                if (!invoke_) throw std::bad_function_call();
+                return invoke_(entity_, std::forward<As>(args)...);
+            }
+        };
 
-            public:
-                property_base(const property_base&) = delete;
-                property_base(property_base&&) = delete;
-                property_base& operator=(const property_base&) = delete;
-                property_base& operator=(property_base&&) = delete;
+        template <setter_function Func>
+        using setter_argument_type = std::tuple_element_t<0, typename function_traits<Func>::argument_types>;
+        template <getter_function Func>
+        using getter_return_type = typename function_traits<Func>::return_type;
 
-                // explicit cast
-                ReturnType operator()() const
-                requires has_getter
-                {
-                    return derived().get();
-                }
+        template <typename, typename, typename>
+        class property_base;
 
-                // implicit cast
-                operator ReturnType() const  // NOLINT
-                requires has_getter
-                {
-                    return derived().get();
-                }
+        template <class Derived>
+        concept base_of_property =
+            requires(Derived d) { []<typename X, typename Y, typename Z>(const property_base<X, Y, Z>&) {}(d); };
 
-                // arrow operator
-                ReturnType operator->() const
-                requires has_getter
-                {
-                    return derived().get();
-                }
+        template <class T>
+        concept not_base_of_property = (!base_of_property<T>);
 
-                // indirection operator
-                decltype(auto) operator*() const
-                requires has_getter && requires(ReturnType v) { *v; }
-                {
-                    return *derived().get();
-                }
+        template <typename DerivedType, typename ReturnType, typename ArgumentType>
+        class property_base
+        {
+            [[nodiscard]] const DerivedType& derived() const& noexcept
+            {
+                return static_cast<const DerivedType&>(*this);
+            }
+            DerivedType& derived() & noexcept { return static_cast<DerivedType&>(*this); }
+            DerivedType&& derived() && noexcept { return static_cast<DerivedType&&>(*this); }
 
-                // has_value
-                [[nodiscard]] decltype(auto) has_value() const
-                requires has_getter && requires(ReturnType v) { v.has_value(); }
-                {
-                    return derived().get().has_value();
-                }
+            static constexpr auto has_getter = !std::same_as<void, ReturnType>;
+            static constexpr auto has_setter = !std::same_as<void, ArgumentType>;
 
-                // equal operator (default)
-                template <typename U>
-                requires has_setter
-                decltype(auto) operator=(U&& value) const
-                {
-                    U right = value;
-                    derived().set(std::forward<U>(value));
-                    return right;
-                }
-                template <typename U>
-                requires has_setter
-                decltype(auto) operator=(U&& value)
-                {
-                    U right = value;
-                    derived().set(std::forward<U>(value));
-                    return right;
-                }
+        protected:
+            property_base() = default;
+
+        public:
+            property_base(const property_base&) = delete;
+            property_base(property_base&&) = delete;
+            property_base& operator=(const property_base&) = delete;
+            property_base& operator=(property_base&&) = delete;
+
+            // explicit cast
+            ReturnType operator()() const
+            requires has_getter
+            {
+                return derived().get();
+            }
+
+            // implicit cast
+            operator ReturnType() const  // NOLINT
+            requires has_getter
+            {
+                return derived().get();
+            }
+
+            // arrow operator
+            ReturnType operator->() const
+            requires has_getter
+            {
+                return derived().get();
+            }
+
+            // indirection operator
+            decltype(auto) operator*() const
+            requires has_getter && requires(ReturnType v) { *v; }
+            {
+                return *derived().get();
+            }
+
+            // has_value
+            [[nodiscard]] decltype(auto) has_value() const
+            requires has_getter && requires(ReturnType v) { v.has_value(); }
+            {
+                return derived().get().has_value();
+            }
+
+            // equal operator (default)
+            template <typename U>
+            requires has_setter
+            decltype(auto) operator=(U&& value) const
+            {
+                U right = value;
+                derived().set(std::forward<U>(value));
+                return right;
+            }
+            template <typename U>
+            requires has_setter
+            decltype(auto) operator=(U&& value)
+            {
+                U right = value;
+                derived().set(std::forward<U>(value));
+                return right;
+            }
 
 #pragma region lvalue operators
-                template <typename S>
-                requires has_getter && requires(ReturnType v, S&& i) { v[std::forward<S>(i)]; }
-                decltype(auto) operator[](S&& i) const&
-                {
-                    return derived()()[std::forward<S>(i)];
-                }
-                auto operator++(int) const&
-                requires has_getter && has_setter && requires(ReturnType v) { v + 1; }
-                {
-                    const auto prev = derived()();
-                    operator=(prev + 1);
-                    return prev;
-                }
-                auto operator--(int) const&
-                requires has_getter && has_setter && requires(ReturnType v) { v - 1; }
-                {
-                    const auto prev = derived()();
-                    operator=(prev - 1);
-                    return prev;
-                }
-                decltype(auto) operator++() const&
-                requires has_getter && has_setter && requires(ReturnType v) { v + 1; }
-                {
-                    return operator=(derived()() + 1);
-                }
-                decltype(auto) operator--() const&
-                requires has_getter && has_setter && requires(ReturnType v) { v - 1; }
-                {
-                    return operator=(derived()() - 1);
-                }
-                decltype(auto) operator~() const&
-                requires has_getter && requires(ReturnType v) { ~v; }
-                {
-                    return ~derived()();
-                }
-                decltype(auto) operator!() const&
-                requires has_getter && requires(ReturnType v) { !v; }
-                {
-                    return !derived()();
-                }
-                decltype(auto) operator-() const&
-                requires has_getter && requires(ReturnType v) { -v; }
-                {
-                    return -derived()();
-                }
-                decltype(auto) operator+() const&
-                requires has_getter && requires(ReturnType v) { +v; }
-                {
-                    return +derived()();
-                }
+            template <typename S>
+            requires has_getter && requires(ReturnType v, S&& i) { v[std::forward<S>(i)]; }
+            decltype(auto) operator[](S&& i) const&
+            {
+                return derived()()[std::forward<S>(i)];
+            }
+            auto operator++(int) const&
+            requires has_getter && has_setter && requires(ReturnType v) { v + 1; }
+            {
+                const auto prev = derived()();
+                operator=(prev + 1);
+                return prev;
+            }
+            auto operator--(int) const&
+            requires has_getter && has_setter && requires(ReturnType v) { v - 1; }
+            {
+                const auto prev = derived()();
+                operator=(prev - 1);
+                return prev;
+            }
+            decltype(auto) operator++() const&
+            requires has_getter && has_setter && requires(ReturnType v) { v + 1; }
+            {
+                return operator=(derived()() + 1);
+            }
+            decltype(auto) operator--() const&
+            requires has_getter && has_setter && requires(ReturnType v) { v - 1; }
+            {
+                return operator=(derived()() - 1);
+            }
+            decltype(auto) operator~() const&
+            requires has_getter && requires(ReturnType v) { ~v; }
+            {
+                return ~derived()();
+            }
+            decltype(auto) operator!() const&
+            requires has_getter && requires(ReturnType v) { !v; }
+            {
+                return !derived()();
+            }
+            decltype(auto) operator-() const&
+            requires has_getter && requires(ReturnType v) { -v; }
+            {
+                return -derived()();
+            }
+            decltype(auto) operator+() const&
+            requires has_getter && requires(ReturnType v) { +v; }
+            {
+                return +derived()();
+            }
 
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v * r; }
-                decltype(auto) operator*=(const U& right) const&
-                {
-                    return operator=(derived()() * right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v / r; }
-                decltype(auto) operator/=(const U& right) const&
-                {
-                    return operator=(derived()() / right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v % r; }
-                decltype(auto) operator%=(const U& right) const&
-                {
-                    return operator=(derived()() % right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v + r; }
-                decltype(auto) operator+=(const U& right) const&
-                {
-                    return operator=(derived()() + right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v - r; }
-                decltype(auto) operator-=(const U& right) const&
-                {
-                    return operator=(derived()() - right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v << r; }
-                decltype(auto) operator<<=(const U& right) const&
-                {
-                    return operator=(derived()() << right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v >> r; }
-                decltype(auto) operator>>=(const U& right) const&
-                {
-                    return operator=(derived()() >> right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v & r; }
-                decltype(auto) operator&=(const U& right) const&
-                {
-                    return operator=(derived()() & right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v | r; }
-                decltype(auto) operator|=(const U& right) const&
-                {
-                    return operator=(derived()() | right);
-                }
-                template <typename U>
-                requires has_getter && has_setter && requires(ReturnType v, const U& r) { v ^ r; }
-                decltype(auto) operator^=(const U& right) const&
-                {
-                    return operator=(derived()() ^ right);
-                }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v * r; }
+            decltype(auto) operator*=(const U& right) const&
+            {
+                return operator=(derived()() * right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v / r; }
+            decltype(auto) operator/=(const U& right) const&
+            {
+                return operator=(derived()() / right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v % r; }
+            decltype(auto) operator%=(const U& right) const&
+            {
+                return operator=(derived()() % right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v + r; }
+            decltype(auto) operator+=(const U& right) const&
+            {
+                return operator=(derived()() + right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v - r; }
+            decltype(auto) operator-=(const U& right) const&
+            {
+                return operator=(derived()() - right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v << r; }
+            decltype(auto) operator<<=(const U& right) const&
+            {
+                return operator=(derived()() << right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v >> r; }
+            decltype(auto) operator>>=(const U& right) const&
+            {
+                return operator=(derived()() >> right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v & r; }
+            decltype(auto) operator&=(const U& right) const&
+            {
+                return operator=(derived()() & right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v | r; }
+            decltype(auto) operator|=(const U& right) const&
+            {
+                return operator=(derived()() | right);
+            }
+            template <typename U>
+            requires has_getter && has_setter && requires(ReturnType v, const U& r) { v ^ r; }
+            decltype(auto) operator^=(const U& right) const&
+            {
+                return operator=(derived()() ^ right);
+            }
 #pragma endregion
-            };
+        };
 
 #pragma region global operators(property / not property)
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() * std::forward<U>(r); }
-            decltype(auto) operator*(const V& t1, U&& t2)
-            {
-                return t1() * std::forward<U>(t2);
-            }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() * std::forward<U>(r); }
+        decltype(auto) operator*(const V& t1, U&& t2)
+        {
+            return t1() * std::forward<U>(t2);
+        }
 
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() / std::forward<U>(r); }
-            decltype(auto) operator/(const V& t1, U&& t2)
-            {
-                return t1() / std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() % std::forward<U>(r); }
-            decltype(auto) operator%(const V& t1, U&& t2)
-            {
-                return t1() % std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() + std::forward<U>(r); }
-            decltype(auto) operator+(const V& t1, U&& t2)
-            {
-                return t1() + std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() - std::forward<U>(r); }
-            decltype(auto) operator-(const V& t1, U&& t2)
-            {
-                return t1() - std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() << std::forward<U>(r); }
-            decltype(auto) operator<<(const V& t1, U&& t2)
-            {
-                return t1() << std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() >> std::forward<U>(r); }
-            decltype(auto) operator>>(const V& t1, U&& t2)
-            {
-                return t1() >> std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() < std::forward<U>(r); }
-            decltype(auto) operator<(const V& t1, U&& t2)
-            {
-                return t1() < std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() > std::forward<U>(r); }
-            decltype(auto) operator>(const V& t1, U&& t2)
-            {
-                return t1() > std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() <= std::forward<U>(r); }
-            decltype(auto) operator<=(const V& t1, U&& t2)
-            {
-                return t1() <= std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() >= std::forward<U>(r); }
-            decltype(auto) operator>=(const V& t1, U&& t2)
-            {
-                return t1() >= std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() == std::forward<U>(r); }
-            decltype(auto) operator==(const V& t1, U&& t2)
-            {
-                return t1() == std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() != std::forward<U>(r); }
-            decltype(auto) operator!=(const V& t1, U&& t2)
-            {
-                return t1() != std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() & std::forward<U>(r); }
-            decltype(auto) operator&(const V& t1, U&& t2)
-            {
-                return t1() & std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() ^ std::forward<U>(r); }
-            decltype(auto) operator^(const V& t1, U&& t2)
-            {
-                return t1() ^ std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() | std::forward<U>(r); }
-            decltype(auto) operator|(const V& t1, U&& t2)
-            {
-                return t1() | std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() && std::forward<U>(r); }
-            decltype(auto) operator&&(const V& t1, U&& t2)
-            {
-                return t1() && std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(const V& v, U&& r) { v() || std::forward<U>(r); }
-            decltype(auto) operator||(const V& t1, U&& t2)
-            {
-                return t1() || std::forward<U>(t2);
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) * v(); }
-            decltype(auto) operator*(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) * t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) / v(); }
-            decltype(auto) operator/(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) / t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) % v(); }
-            decltype(auto) operator%(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) % t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) + v(); }
-            decltype(auto) operator+(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) + t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) - v(); }
-            decltype(auto) operator-(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) - t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) << v(); }
-            decltype(auto) operator<<(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) << t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) >> v(); }
-            decltype(auto) operator>>(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) >> t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) < v(); }
-            decltype(auto) operator<(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) < t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) > v(); }
-            decltype(auto) operator>(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) > t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) <= v(); }
-            decltype(auto) operator<=(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) <= t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) >= v(); }
-            decltype(auto) operator>=(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) >= t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) == v(); }
-            decltype(auto) operator==(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) == t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) != v(); }
-            decltype(auto) operator!=(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) != t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) & v(); }
-            decltype(auto) operator&(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) & t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) ^ v(); }
-            decltype(auto) operator^(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) ^ t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) | v(); }
-            decltype(auto) operator|(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) | t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) && v(); }
-            decltype(auto) operator&&(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) && t2();
-            }
-            template <not_base_of_property U, base_of_property V>
-            requires requires(U&& r, const V& v) { std::forward<U>(r) || v(); }
-            decltype(auto) operator||(U&& t1, const V& t2)
-            {
-                return std::forward<U>(t1) || t2();
-            }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() / std::forward<U>(r); }
+        decltype(auto) operator/(const V& t1, U&& t2)
+        {
+            return t1() / std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() % std::forward<U>(r); }
+        decltype(auto) operator%(const V& t1, U&& t2)
+        {
+            return t1() % std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() + std::forward<U>(r); }
+        decltype(auto) operator+(const V& t1, U&& t2)
+        {
+            return t1() + std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() - std::forward<U>(r); }
+        decltype(auto) operator-(const V& t1, U&& t2)
+        {
+            return t1() - std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() << std::forward<U>(r); }
+        decltype(auto) operator<<(const V& t1, U&& t2)
+        {
+            return t1() << std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() >> std::forward<U>(r); }
+        decltype(auto) operator>>(const V& t1, U&& t2)
+        {
+            return t1() >> std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() < std::forward<U>(r); }
+        decltype(auto) operator<(const V& t1, U&& t2)
+        {
+            return t1() < std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() > std::forward<U>(r); }
+        decltype(auto) operator>(const V& t1, U&& t2)
+        {
+            return t1() > std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() <= std::forward<U>(r); }
+        decltype(auto) operator<=(const V& t1, U&& t2)
+        {
+            return t1() <= std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() >= std::forward<U>(r); }
+        decltype(auto) operator>=(const V& t1, U&& t2)
+        {
+            return t1() >= std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() == std::forward<U>(r); }
+        decltype(auto) operator==(const V& t1, U&& t2)
+        {
+            return t1() == std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() != std::forward<U>(r); }
+        decltype(auto) operator!=(const V& t1, U&& t2)
+        {
+            return t1() != std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() & std::forward<U>(r); }
+        decltype(auto) operator&(const V& t1, U&& t2)
+        {
+            return t1() & std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() ^ std::forward<U>(r); }
+        decltype(auto) operator^(const V& t1, U&& t2)
+        {
+            return t1() ^ std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() | std::forward<U>(r); }
+        decltype(auto) operator|(const V& t1, U&& t2)
+        {
+            return t1() | std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() && std::forward<U>(r); }
+        decltype(auto) operator&&(const V& t1, U&& t2)
+        {
+            return t1() && std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(const V& v, U&& r) { v() || std::forward<U>(r); }
+        decltype(auto) operator||(const V& t1, U&& t2)
+        {
+            return t1() || std::forward<U>(t2);
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) * v(); }
+        decltype(auto) operator*(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) * t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) / v(); }
+        decltype(auto) operator/(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) / t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) % v(); }
+        decltype(auto) operator%(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) % t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) + v(); }
+        decltype(auto) operator+(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) + t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) - v(); }
+        decltype(auto) operator-(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) - t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) << v(); }
+        decltype(auto) operator<<(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) << t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) >> v(); }
+        decltype(auto) operator>>(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) >> t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) < v(); }
+        decltype(auto) operator<(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) < t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) > v(); }
+        decltype(auto) operator>(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) > t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) <= v(); }
+        decltype(auto) operator<=(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) <= t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) >= v(); }
+        decltype(auto) operator>=(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) >= t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) == v(); }
+        decltype(auto) operator==(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) == t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) != v(); }
+        decltype(auto) operator!=(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) != t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) & v(); }
+        decltype(auto) operator&(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) & t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) ^ v(); }
+        decltype(auto) operator^(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) ^ t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) | v(); }
+        decltype(auto) operator|(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) | t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) && v(); }
+        decltype(auto) operator&&(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) && t2();
+        }
+        template <not_base_of_property U, base_of_property V>
+        requires requires(U&& r, const V& v) { std::forward<U>(r) || v(); }
+        decltype(auto) operator||(U&& t1, const V& t2)
+        {
+            return std::forward<U>(t1) || t2();
+        }
 #pragma endregion operators(property / not property)
 
 #pragma region global operators(property / property)
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() * v(); }
-            decltype(auto) operator*(const U& t1, const V& t2)
-            {
-                return t1() * t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() / v(); }
-            decltype(auto) operator/(const U& t1, const V& t2)
-            {
-                return t1() / t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() % v(); }
-            decltype(auto) operator%(const U& t1, const V& t2)
-            {
-                return t1() % t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() + v(); }
-            decltype(auto) operator+(const U& t1, const V& t2)
-            {
-                return t1() + t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() - v(); }
-            decltype(auto) operator-(const U& t1, const V& t2)
-            {
-                return t1() - t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() << v(); }
-            decltype(auto) operator<<(const U& t1, const V& t2)
-            {
-                return t1() << t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() >> v(); }
-            decltype(auto) operator>>(const U& t1, const V& t2)
-            {
-                return t1() >> t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() < v(); }
-            decltype(auto) operator<(const U& t1, const V& t2)
-            {
-                return t1() < t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() > v(); }
-            decltype(auto) operator>(const U& t1, const V& t2)
-            {
-                return t1() > t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() <= v(); }
-            decltype(auto) operator<=(const U& t1, const V& t2)
-            {
-                return t1() <= t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() >= v(); }
-            decltype(auto) operator>=(const U& t1, const V& t2)
-            {
-                return t1() >= t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() == v(); }
-            decltype(auto) operator==(const U& t1, const V& t2)
-            {
-                return t1() == t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() != v(); }
-            decltype(auto) operator!=(const U& t1, const V& t2)
-            {
-                return t1() != t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() & v(); }
-            decltype(auto) operator&(const U& t1, const V& t2)
-            {
-                return t1() & t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() ^ v(); }
-            decltype(auto) operator^(const U& t1, const V& t2)
-            {
-                return t1() ^ t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() | v(); }
-            decltype(auto) operator|(const U& t1, const V& t2)
-            {
-                return t1() | t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() && v(); }
-            decltype(auto) operator&&(const U& t1, const V& t2)
-            {
-                return t1() && t2();
-            }
-            template <base_of_property U, base_of_property V>
-            requires requires(const U& u, const V& v) { u() || v(); }
-            decltype(auto) operator||(const U& t1, const V& t2)
-            {
-                return t1() || t2();
-            }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() * v(); }
+        decltype(auto) operator*(const U& t1, const V& t2)
+        {
+            return t1() * t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() / v(); }
+        decltype(auto) operator/(const U& t1, const V& t2)
+        {
+            return t1() / t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() % v(); }
+        decltype(auto) operator%(const U& t1, const V& t2)
+        {
+            return t1() % t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() + v(); }
+        decltype(auto) operator+(const U& t1, const V& t2)
+        {
+            return t1() + t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() - v(); }
+        decltype(auto) operator-(const U& t1, const V& t2)
+        {
+            return t1() - t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() << v(); }
+        decltype(auto) operator<<(const U& t1, const V& t2)
+        {
+            return t1() << t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() >> v(); }
+        decltype(auto) operator>>(const U& t1, const V& t2)
+        {
+            return t1() >> t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() < v(); }
+        decltype(auto) operator<(const U& t1, const V& t2)
+        {
+            return t1() < t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() > v(); }
+        decltype(auto) operator>(const U& t1, const V& t2)
+        {
+            return t1() > t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() <= v(); }
+        decltype(auto) operator<=(const U& t1, const V& t2)
+        {
+            return t1() <= t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() >= v(); }
+        decltype(auto) operator>=(const U& t1, const V& t2)
+        {
+            return t1() >= t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() == v(); }
+        decltype(auto) operator==(const U& t1, const V& t2)
+        {
+            return t1() == t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() != v(); }
+        decltype(auto) operator!=(const U& t1, const V& t2)
+        {
+            return t1() != t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() & v(); }
+        decltype(auto) operator&(const U& t1, const V& t2)
+        {
+            return t1() & t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() ^ v(); }
+        decltype(auto) operator^(const U& t1, const V& t2)
+        {
+            return t1() ^ t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() | v(); }
+        decltype(auto) operator|(const U& t1, const V& t2)
+        {
+            return t1() | t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() && v(); }
+        decltype(auto) operator&&(const U& t1, const V& t2)
+        {
+            return t1() && t2();
+        }
+        template <base_of_property U, base_of_property V>
+        requires requires(const U& u, const V& v) { u() || v(); }
+        decltype(auto) operator||(const U& t1, const V& t2)
+        {
+            return t1() || t2();
+        }
 #pragma endregion operators(property / property)
-        }  // namespace detail
-    }  // namespace
+    }  // namespace detail
 
     struct get_only
     {
@@ -1224,11 +1220,6 @@ namespace cpp_property
     auto_property(get_auto<void>, ValueType&&) -> auto_property<std::remove_cvref_t<ValueType>, get_only>;
     template <typename ValueType>
     auto_property(set_auto<void>, ValueType&) -> auto_property<ValueType&, set_only>;
-
-    // close private namespace
-    namespace detail
-    {
-    }
 }  // namespace cpp_property
 
 #ifndef DISABLE_CPP_PROPERTY_FRIENDLY_MACRO
