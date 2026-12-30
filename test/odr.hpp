@@ -1,14 +1,22 @@
 #pragma once
+#include <string>
 #include "cpp_property.hpp"
 
 // OdrHolder must have the same definition in odr_a.cpp and odr_b.cpp.
 class OdrHolder
 {
-    int value_ = 0;
+    int number_ = 0;
 
 public:
-    cpp_property::property<int> value{[this]() { return value_; }, [this](int v) { value_ = v; }};
-    cpp_property::auto_property<int> auto_value{0};
+    prop_get(number)->const int& { return number_; }
+    prop_set(number) { number_ = value; }
+
+    std::string prop_auto(text) = "none";
+    prop_set(text) { field = std::move(value); }
 };
 
-void set_values(OdrHolder& holder, int value);
+void set_values(OdrHolder& holder, int number);
+
+// The property types are part of the signatures, so linking fails if they differ between the files.
+int read_number(const decltype(OdrHolder::number)& property);
+std::string read_text(const decltype(OdrHolder::text)& property);

@@ -1,29 +1,37 @@
 cmake_minimum_required(VERSION 3.16)
-project(cpp_property VERSION 0.0.1 LANGUAGES CXX)
+project(cpp_property VERSION 2.0.0 LANGUAGES CXX)
 
 # check if the project is top-level
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
-    set(CPPPROPERTY_IS_TOPLEVEL_PROJECT ON)
+    set(CPP_PROPERTY_IS_TOPLEVEL_PROJECT ON)
 else()
-    set(CPPPROPERTY_IS_TOPLEVEL_PROJECT OFF)
+    set(CPP_PROPERTY_IS_TOPLEVEL_PROJECT OFF)
 endif()
 
 # options
-option(CPPPROPERTY_BUILD_TEST "Build ${PROJECT_NAME} tests" ${CPPPROPERTY_IS_TOPLEVEL_PROJECT})
-option(CPPPROPERTY_BUILD_BENCH "Build ${PROJECT_NAME} benchmarks" OFF)
+option(CPP_PROPERTY_BUILD_TEST "Build ${PROJECT_NAME} tests" ${CPP_PROPERTY_IS_TOPLEVEL_PROJECT})
+option(CPP_PROPERTY_BUILD_BENCH "Build ${PROJECT_NAME} benchmarks" OFF)
 
 # library
 include(GNUInstallDirs)
 add_library(${PROJECT_NAME} INTERFACE)
 add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_20)
-target_include_directories(${PROJECT_NAME} INTERFACE
+# the macros need __VA_OPT__
+target_compile_options(${PROJECT_NAME} INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/Zc:preprocessor>)
+# as after an installation, the warnings of the header are hidden from other projects
+if(CPP_PROPERTY_IS_TOPLEVEL_PROJECT)
+    set(CPP_PROPERTY_SYSTEM "")
+else()
+    set(CPP_PROPERTY_SYSTEM SYSTEM)
+endif()
+target_include_directories(${PROJECT_NAME} ${CPP_PROPERTY_SYSTEM} INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 set_target_properties(${PROJECT_NAME} PROPERTIES VERSION ${PROJECT_VERSION})
 
 # install
-if(CPPPROPERTY_IS_TOPLEVEL_PROJECT)
+if(CPP_PROPERTY_IS_TOPLEVEL_PROJECT)
     install(
         TARGETS ${PROJECT_NAME}
         EXPORT ${PROJECT_NAME}_Targets)
@@ -56,7 +64,7 @@ if(CPPPROPERTY_IS_TOPLEVEL_PROJECT)
 endif()
 
 # test and benchmark
-if(CPPPROPERTY_BUILD_TEST OR CPPPROPERTY_BUILD_BENCH)
+if(CPP_PROPERTY_BUILD_TEST OR CPP_PROPERTY_BUILD_BENCH)
     enable_testing()
     add_subdirectory(test)
 endif()

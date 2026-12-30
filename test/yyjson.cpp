@@ -1,0 +1,118 @@
+#include <gtest/gtest.h>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "cpp_property_yyjson.hpp"
+
+// NOLINTBEGIN
+// the reflection of Clang needs types with linkage
+namespace yyjson_test
+{
+    enum class Mode
+    {
+        fast,
+        exact
+    };
+    struct Outputs
+    {
+        std::optional<bool> prop_auto(sort) = {};
+        int prop_auto(count) = 1;
+    };
+    struct Parameters
+    {
+        std::optional<int> prop_auto(num) = {};
+        prop_set(num)
+        {
+            if (value && *value < 0) throw std::invalid_argument("num must be >= 0");
+            field = value;
+        }
+        std::string prop_auto(name) = "a";
+        std::vector<int> prop_auto(list) = {1, 2};
+        std::map<std::string, double> prop_auto(map) = {};
+        Mode prop_auto(mode) = Mode::exact;
+        Outputs prop_auto(outputs) = {};
+        Outputs plain = {};
+        int member = 3;
+    };
+    struct Strict
+    {
+        int prop_auto(a) = 1;
+        std::optional<int> prop_auto(b) = {};
+    };
+    struct Written
+    {
+        int prop_auto(fixed, get) = 1;
+        std::shared_ptr<int> prop_auto(pointer) = std::make_shared<int>(2);
+        prop_get(twice)->int { return fixed * 2; }
+    };
+    struct Checked
+    {
+        int prop_auto(level) = 1;
+    };
+}  // namespace yyjson_test
+using namespace yyjson_test;
+
+template <>
+inline constexpr auto yyjson::annotations<Checked> =
+    yyjson::annotate(yyjson::field("level", yyjson::minimum(0), yyjson::rename("lv")));
+
+TEST(Yyjson, Write)
+{
+    Parameters p;
+    EXPECT_EQ(
+        R"({"name":"a","list":[1,2],"map":{},"mode":"exact","outputs":{"count":1},"plain":{"count":1},"member":3})",
+        std::string(yyjson::write(p)));
+    p.num = 4;
+    p.map = {{"k", 0.5}};
+    EXPECT_EQ(
+        R"({"num":4,"name":"a","list":[1,2],"map":{"k":0.5},"mode":"exact","outputs":{"count":1},"plain":{"count":1},"member":3})",
+        std::string(yyjson::write(p)));
+    EXPECT_EQ(std::string(yyjson::write(p)), std::string(yyjson::object(p).write()));
+    EXPECT_EQ(R"({"fixed":1,"pointer":2,"twice":2})", std::string(yyjson::write(Written())));
+}
+
+TEST(Yyjson, ReadCallsSetter)
+{
+    constexpr auto json = R"({"num":4,"list":[7],"map":{"k":1},"mode":"fast","outputs":{"sort":true},"member":5})";
+    const auto p = yyjson::read<Parameters>(json);
+    EXPECT_EQ(4, p.num);
+    EXPECT_EQ("a", p.name);
+    EXPECT_EQ(std::vector{7}, p.list);
+    EXPECT_EQ(1, p.map->at("k"));
+    EXPECT_EQ(Mode::fast, p.mode);
+    EXPECT_EQ(true, p.outputs->sort);
+    EXPECT_EQ(5, p.member);
+    EXPECT_EQ(std::string(yyjson::write(p)), std::string(yyjson::write(yyjson::cast<Parameters>(yyjson::read(json)))));
+    EXPECT_THROW((void)yyjson::read<Parameters>(R"({"num":-1})"), std::invalid_argument);
+    EXPECT_THROW((void)yyjson::read<Parameters>(R"({"num":"x"})"), std::exception);
+
+    Parameters target;
+    target.num = 9;
+    target.name = "changed";
+    yyjson::read_into(R"({"num":2})", target);
+    EXPECT_EQ(2, target.num);
+    EXPECT_EQ("a", target.name);
+}
+
+TEST(Yyjson, Annotations)
+{
+    EXPECT_EQ(R"({"lv":1})", std::string(yyjson::write(Checked())));
+    EXPECT_EQ(2, yyjson::read<Checked>(R"({"lv":2})").level);
+    EXPECT_THROW((void)yyjson::read<Checked>(R"({"lv":-2})"), std::exception);
+}
+
+#if defined(CPP_PROPERTY_YYJSON_SKIP)
+TEST(Yyjson, HiddenMembersAreNoKeys)
+{
+    EXPECT_EQ(2, yyjson::read<Strict>(R"({"a":2,"b":null})", yyjson::strict).a);
+    EXPECT_THROW(
+        (void)yyjson::read<Strict>(R"({"a":2,"b":null,"cpp_property_mark_a":true})", yyjson::reject_unknown_keys),
+        std::exception);
+    EXPECT_THROW((void)yyjson::read<Strict>(R"({"b":null})", yyjson::strict), std::exception);
+}
+#endif
+// NOLINTEND
