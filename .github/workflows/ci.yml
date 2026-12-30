@@ -2,38 +2,74 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
-    name: ${{ matrix.compiler }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          - compiler: gcc
-            cxx: g++
-          - compiler: clang
-            cxx: clang++
+          - name: gcc
+            os: ubuntu-latest
+            configure: -G Ninja -DCMAKE_CXX_COMPILER=g++
+          - name: clang
+            os: ubuntu-latest
+            configure: -G Ninja -DCMAKE_CXX_COMPILER=clang++
+          - name: gcc-cxx23
+            os: ubuntu-latest
+            configure: -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_CXX_STANDARD=23
+          - name: gcc-arm
+            os: ubuntu-24.04-arm
+            configure: -G Ninja -DCMAKE_CXX_COMPILER=g++
+          - name: apple-clang
+            os: macos-latest
+            configure: -G Ninja
+          - name: msvc
+            os: windows-latest
+            configure: >-
+              -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+              -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          - name: msvc-cxx23-debug
+            os: windows-latest
+            config: Debug
+            configure: >-
+              -DCMAKE_CXX_STANDARD=23
+              -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+              -DVCPKG_TARGET_TRIPLET=x64-windows-static
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Install dependencies
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtest-dev ninja-build
+          git clone --quiet --depth 1 --branch v2.7.0 https://github.com/yosh-matsuda/cpp-yyjson.git "$RUNNER_TEMP/cpp-yyjson"
+          cmake -S "$RUNNER_TEMP/cpp-yyjson" -B "$RUNNER_TEMP/cpp-yyjson-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCPPYYJSON_BUILD_TEST=OFF
+          cmake --build "$RUNNER_TEMP/cpp-yyjson-build"
+          sudo cmake --install "$RUNNER_TEMP/cpp-yyjson-build"
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install googletest ninja
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCPPPROPERTY_BUILD_TEST=ON
+        run: cmake -S . -B build ${{ matrix.configure }} -DCMAKE_BUILD_TYPE=${{ matrix.config || 'Release' }}
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build --config ${{ matrix.config || 'Release' }}
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C ${{ matrix.config || 'Release' }} --output-on-failure
