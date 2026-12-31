@@ -73,14 +73,11 @@ if(CPP_PROPERTY_BUILD_TEST)
     endif()
 
     # the optional header for cpp-yyjson
-    find_package(cpp_yyjson CONFIG QUIET)
+    find_package(cpp_yyjson 2.8 CONFIG QUIET)
     if(cpp_yyjson_FOUND)
         add_executable("${PROJECT_NAME}_yyjson_test" yyjson.cpp)
         target_link_libraries("${PROJECT_NAME}_yyjson_test"
             PRIVATE ${PROJECT_NAME} cpp_yyjson::cpp_yyjson GTest::gtest GTest::gtest_main)
-        if(cpp_yyjson_VERSION VERSION_GREATER 2.7.0)
-            target_compile_definitions("${PROJECT_NAME}_yyjson_test" PRIVATE CPP_PROPERTY_YYJSON_SKIP)
-        endif()
         add_test(NAME Yyjson COMMAND "${PROJECT_NAME}_yyjson_test")
     endif()
 

@@ -56,7 +56,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtest-dev ninja-build
-          git clone --quiet --depth 1 --branch v2.7.0 https://github.com/yosh-matsuda/cpp-yyjson.git "$RUNNER_TEMP/cpp-yyjson"
+          git clone --quiet --depth 1 --branch v2.8.0 https://github.com/yosh-matsuda/cpp-yyjson.git "$RUNNER_TEMP/cpp-yyjson"
           cmake -S "$RUNNER_TEMP/cpp-yyjson" -B "$RUNNER_TEMP/cpp-yyjson-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCPPYYJSON_BUILD_TEST=OFF
           cmake --build "$RUNNER_TEMP/cpp-yyjson-build"
           sudo cmake --install "$RUNNER_TEMP/cpp-yyjson-build"

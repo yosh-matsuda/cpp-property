@@ -411,7 +411,7 @@ int main() { std::cout << std::format("{:.2f}\n", A().num); }
 
 ### Read and write JSON
 
-`cpp_property_yyjson.hpp` lets [cpp-yyjson](https://github.com/yosh-matsuda/cpp-yyjson) 2.7 or later convert classes with properties:
+`cpp_property_yyjson.hpp` lets [cpp-yyjson](https://github.com/yosh-matsuda/cpp-yyjson) 2.8 or later convert classes with properties:
 
 ```cpp
 #include <iostream>
@@ -438,10 +438,10 @@ int main()
 ```
 
 *   A property is written as its value and read with its setter, which can throw. A property without a public setter can only be written.
+*   The key of a `std::optional` property can be absent, also with `yyjson::strict`. `null` means the same, so it does not call the setter. This is the behavior of a `std::optional` field.
 *   `yyjson::read_into` resets the object to its default values first, also with the setters. A setter that rejects the default value of its property throws. `yyjson::read` does not have this step.
 *   The class must be an aggregate, as for the reflection of cpp-yyjson without properties: no constructors, private members or virtual functions.
 *   Without the reflection of C++26, a class can have up to 50 properties that can have a setter.
-*   `yyjson::strict` needs a version of cpp-yyjson after 2.7.0. Version 2.7.0 reports hidden members as missing keys.
 
 ### Write generic code
 

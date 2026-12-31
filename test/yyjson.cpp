@@ -49,6 +49,31 @@ namespace yyjson_test
         std::shared_ptr<int> prop_auto(pointer) = std::make_shared<int>(2);
         prop_get(twice)->int { return fixed * 2; }
     };
+    struct Counted : std::vector<int>
+    {
+        static inline int copies = 0;
+        Counted() : std::vector<int>{1, 2} {}
+        Counted(const Counted& other) : std::vector<int>(other) { ++copies; }
+        Counted(Counted&&) = default;
+        Counted& operator=(const Counted&) = default;
+        Counted& operator=(Counted&&) = default;
+    };
+    struct Copied
+    {
+        Counted prop_auto(held) = {};
+        prop_get(referred)->const Counted& { return held(); }
+        prop_get(returned)->Counted { return held(); }
+    };
+    struct Checking
+    {
+        int prop_auto(x) = 1;
+        prop_set(x)
+        {
+            ++calls;
+            field = value;
+        }
+        int calls = 0;
+    };
     struct Checked
     {
         int prop_auto(level) = 1;
@@ -105,14 +130,35 @@ TEST(Yyjson, Annotations)
     EXPECT_THROW((void)yyjson::read<Checked>(R"({"lv":-2})"), std::exception);
 }
 
-#if defined(CPP_PROPERTY_YYJSON_SKIP)
-TEST(Yyjson, HiddenMembersAreNoKeys)
+TEST(Yyjson, StrictReadsPropertiesAsFields)
 {
-    EXPECT_EQ(2, yyjson::read<Strict>(R"({"a":2,"b":null})", yyjson::strict).a);
-    EXPECT_THROW(
-        (void)yyjson::read<Strict>(R"({"a":2,"b":null,"cpp_property_mark_a":true})", yyjson::reject_unknown_keys),
-        std::exception);
-    EXPECT_THROW((void)yyjson::read<Strict>(R"({"b":null})", yyjson::strict), std::exception);
+    EXPECT_EQ(2, yyjson::read<Strict>(R"({"a":2,"b":3})", yyjson::strict).a);
+    EXPECT_FALSE(yyjson::read<Strict>(R"({"a":2})", yyjson::strict).b.has_value());
+    EXPECT_THROW((void)yyjson::read<Strict>(R"({"b":3})", yyjson::strict), std::exception);
+    EXPECT_THROW((void)yyjson::read<Strict>(R"({"a":2,"b":null})", yyjson::strict), std::exception);
+    EXPECT_FALSE(yyjson::read<Strict>(R"({"a":2,"b":null})").b.has_value());
+    // the hidden members are no keys
+    EXPECT_THROW((void)yyjson::read<Strict>(R"({"a":2,"cpp_property_mark_a":true})", yyjson::reject_unknown_keys),
+                 std::exception);
 }
-#endif
+
+TEST(Yyjson, WriteDoesNotCopy)
+{
+    const Copied c;
+    Counted::copies = 0;
+    EXPECT_EQ(R"({"held":[1,2],"referred":[1,2],"returned":[1,2]})", std::string(yyjson::write(c)));
+    EXPECT_EQ(R"({"held":[1,2],"referred":[1,2],"returned":[1,2]})", std::string(yyjson::object(c).write()));
+    // the getter of `returned` makes a copy itself
+    EXPECT_EQ(2, Counted::copies);
+}
+
+TEST(Yyjson, AssignmentAfterReadIntoCallsSetter)
+{
+    Checking target;
+    yyjson::read_into(R"({"x":5})", target);
+    const Checking other;
+    target.calls = 0;
+    target.x = other.x;
+    EXPECT_EQ(1, target.calls);
+}
 // NOLINTEND

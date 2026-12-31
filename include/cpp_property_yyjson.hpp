@@ -8,11 +8,13 @@
 |  https://opensource.org/license/mit/                    |
 =========================================================*/
 
-// Optional: reads and writes properties as JSON with cpp-yyjson (https://github.com/yosh-matsuda/cpp-yyjson).
+// Optional: reads and writes properties as JSON with cpp-yyjson 2.8 or later
+// (https://github.com/yosh-matsuda/cpp-yyjson).
 
 #pragma once
 #include <cpp_yyjson.hpp>
-#include <cstddef>
+#include <functional>
+#include <type_traits>
 #include <utility>
 #include "cpp_property.hpp"
 
@@ -21,8 +23,17 @@ template <cpp_property::property_type Property>
 struct yyjson::caster<Property>
 {
     using value_type = cpp_property::value_t<Property>;
+    // whether a key can be absent, and whether null means that it is absent, as for a field of this type
+    using presence_type = value_type;
 
-    static decltype(auto) to_json(const Property& property) { return property(); }
+    // std::cref avoids a copy of the value
+    static auto to_json(const Property& property)
+    {
+        if constexpr (std::is_lvalue_reference_v<decltype(property())>)
+            return std::cref(property());
+        else
+            return property();
+    }
     static void from_json(Property& property, value_type value)
     requires requires { property = std::move(value); }
     {
@@ -39,11 +50,5 @@ struct yyjson::caster<Property>
 template <typename Owner, typename Access>
 struct yyjson::caster<cpp_property::detail::copy_mark<Owner, Access>>
 {
-    using mark = cpp_property::detail::copy_mark<Owner, Access>;
-
     static constexpr bool skip = true;
-    // for the versions of cpp-yyjson without `skip`
-    static bool should_omit(const mark&) { return true; }
-    static std::nullptr_t to_json(const mark&) { return nullptr; }
-    static void from_json(mark&, bool) {}
 };
