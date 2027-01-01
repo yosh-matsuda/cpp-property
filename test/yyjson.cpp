@@ -5,6 +5,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "cpp_property_yyjson.hpp"
 
@@ -64,6 +65,53 @@ namespace yyjson_test
         prop_get(referred)->const Counted& { return held(); }
         prop_get(returned)->Counted { return held(); }
     };
+    struct Texts
+    {
+        std::string_view prop_auto(text) = "";
+    };
+    struct TextList
+    {
+        std::vector<std::optional<std::string_view>> prop_auto(texts) = {};
+    };
+    class Unreadable
+    {
+        int number_ = 1;
+
+    public:
+        int number() const { return number_; }
+    };
+    struct HoldsUnreadable
+    {
+        Unreadable prop_auto(value) = {};
+    };
+    struct Node
+    {
+        int prop_auto(id) = 0;
+        std::vector<Node> prop_auto(children) = {};
+    };
+    struct Nullable
+    {
+        std::optional<yyjson::nullable<int>> prop_auto(value) = {};
+    };
+    // a getter that uses its buffer again for each object
+    struct SharedBuffer
+    {
+        int id = 0;
+        std::vector<SharedBuffer> nested = {};
+        prop_get(children)->const std::vector<SharedBuffer>&
+        {
+            static std::vector<SharedBuffer> buffer;
+            buffer = nested;
+            return buffer;
+        }
+    };
+    struct Arrays
+    {
+        char text[4] = {'a', 'b', 'c', 'd'};
+        prop_get(copy)->const char (&)[4] { return text; }
+        int matrix[2][2] = {{1, 2}, {3, 4}};
+        prop_get(rows)->const int (&)[2][2] { return matrix; }
+    };
     struct Checking
     {
         int prop_auto(x) = 1;
@@ -84,6 +132,13 @@ using namespace yyjson_test;
 template <>
 inline constexpr auto yyjson::annotations<Checked> =
     yyjson::annotate(yyjson::field("level", yyjson::minimum(0), yyjson::rename("lv")));
+
+template <>
+inline constexpr auto yyjson::annotations<SharedBuffer> = yyjson::annotate(yyjson::field("nested", yyjson::skip));
+
+// yyjson::read would return references to destroyed text
+static_assert(yyjson::writable<Texts> && !yyjson::readable<Texts> && !yyjson::readable<TextList>);
+static_assert(!yyjson::readable<HoldsUnreadable> && yyjson::readable<Node> && yyjson::readable<Parameters>);
 
 TEST(Yyjson, Write)
 {
@@ -142,14 +197,32 @@ TEST(Yyjson, StrictReadsPropertiesAsFields)
                  std::exception);
 }
 
-TEST(Yyjson, WriteDoesNotCopy)
+TEST(Yyjson, WriteDoesNotCopyFields)
 {
     const Copied c;
     Counted::copies = 0;
     EXPECT_EQ(R"({"held":[1,2],"referred":[1,2],"returned":[1,2]})", std::string(yyjson::write(c)));
     EXPECT_EQ(R"({"held":[1,2],"referred":[1,2],"returned":[1,2]})", std::string(yyjson::object(c).write()));
-    // the getter of `returned` makes a copy itself
-    EXPECT_EQ(2, Counted::copies);
+    // only `prop_auto` is written in place
+    EXPECT_EQ(4, Counted::copies);
+}
+
+TEST(Yyjson, WriteReferencesOfGetters)
+{
+    const SharedBuffer tree{1, {{2, {}}, {3, {{4, {}}}}}};
+    EXPECT_EQ(R"({"id":1,"children":[{"id":2,"children":[]},{"id":3,"children":[{"id":4,"children":[]}]}]})",
+              std::string(yyjson::write(tree)));
+    EXPECT_EQ(R"({"text":[97,98,99,100],"copy":[97,98,99,100],"matrix":[[1,2],[3,4]],"rows":[[1,2],[3,4]]})",
+              std::string(yyjson::write(Arrays())));
+}
+
+TEST(Yyjson, NullAsValue)
+{
+    EXPECT_EQ(R"({"value":null})",
+              std::string(yyjson::write(yyjson::read<Nullable>(R"({"value":null})", yyjson::strict))));
+    EXPECT_EQ("{}", std::string(yyjson::write(yyjson::read<Nullable>("{}", yyjson::strict))));
+    const auto tree = R"({"id":1,"children":[{"id":2,"children":[]}]})";
+    EXPECT_EQ(tree, std::string(yyjson::write(yyjson::read<Node>(tree))));
 }
 
 TEST(Yyjson, AssignmentAfterReadIntoCallsSetter)

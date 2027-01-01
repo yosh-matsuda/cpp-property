@@ -56,14 +56,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtest-dev ninja-build
-          git clone --quiet --depth 1 --branch v2.8.0 https://github.com/yosh-matsuda/cpp-yyjson.git "$RUNNER_TEMP/cpp-yyjson"
-          cmake -S "$RUNNER_TEMP/cpp-yyjson" -B "$RUNNER_TEMP/cpp-yyjson-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCPPYYJSON_BUILD_TEST=OFF
-          cmake --build "$RUNNER_TEMP/cpp-yyjson-build"
-          sudo cmake --install "$RUNNER_TEMP/cpp-yyjson-build"
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install googletest ninja
+
+      # for the test of cpp_property_yyjson.hpp
+      - name: Install cpp-yyjson
+        shell: bash
+        run: |
+          git clone --quiet --depth 1 --branch v2.8.0 https://github.com/yosh-matsuda/cpp-yyjson.git "$RUNNER_TEMP/cpp-yyjson"
+          cmake -S "$RUNNER_TEMP/cpp-yyjson" -B "$RUNNER_TEMP/cpp-yyjson-build" ${{ matrix.configure }} -DCMAKE_BUILD_TYPE=${{ matrix.config || 'Release' }} -DCPPYYJSON_BUILD_TEST=OFF -DVCPKG_MANIFEST_MODE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded${{ matrix.config == 'Debug' && 'Debug' || '' }}
+          cmake --build "$RUNNER_TEMP/cpp-yyjson-build" --config ${{ matrix.config || 'Release' }}
+          cmake --install "$RUNNER_TEMP/cpp-yyjson-build" --config ${{ matrix.config || 'Release' }} --prefix "$RUNNER_TEMP/cpp-yyjson-install"
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/cpp-yyjson-install" >> "$GITHUB_ENV"
 
       - name: Configure
         run: cmake -S . -B build ${{ matrix.configure }} -DCMAKE_BUILD_TYPE=${{ matrix.config || 'Release' }}
