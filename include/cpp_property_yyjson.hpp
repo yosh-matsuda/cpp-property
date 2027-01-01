@@ -12,31 +12,124 @@
 // (https://github.com/yosh-matsuda/cpp-yyjson).
 
 #pragma once
-#include <array>
 #include <concepts>
 #include <cpp_yyjson.hpp>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <ranges>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include "cpp_property.hpp"
 
 namespace cpp_property::detail
 {
+    template <typename... Ts>
+    struct type_list
+    {
+    };
+
+    // The types of the values that a value of this type consists of
+    template <typename T>
+    struct contents
+    {
+        using type = type_list<>;
+    };
+    template <std::ranges::range T>
+    requires (!std::same_as<T, std::string_view>)
+    struct contents<T>
+    {
+        using type = type_list<std::ranges::range_value_t<T>>;
+    };
+    template <typename T>
+    struct contents<std::optional<T>>
+    {
+        using type = type_list<T>;
+    };
+    template <typename T>
+    struct contents<yyjson::nullable<T>>
+    {
+        using type = type_list<T>;
+    };
+    template <typename T>
+    struct contents<yyjson::indirect<T>>
+    {
+        using type = type_list<T>;
+    };
+    template <typename T, typename Caster>
+    struct contents<yyjson::with_caster<T, Caster>>
+    {
+        using type = type_list<T>;
+    };
+    template <typename T>
+    struct contents<std::shared_ptr<T>>
+    {
+        using type = type_list<T>;
+    };
+    template <typename T, typename Deleter>
+    struct contents<std::unique_ptr<T, Deleter>>
+    {
+        using type = type_list<T>;
+    };
+    template <typename T, typename U>
+    struct contents<std::pair<T, U>>
+    {
+        using type = type_list<T, U>;
+    };
+    template <typename... Ts>
+    struct contents<std::tuple<Ts...>>
+    {
+        using type = type_list<Ts...>;
+    };
+    template <typename... Ts>
+    struct contents<std::variant<Ts...>>
+    {
+        using type = type_list<Ts...>;
+    };
+
     // Whether a value of this type refers to the JSON, which does not exist any more after yyjson::read. cpp-yyjson
-    // checks this for a field, but not for a type with a caster.
+    // checks this for a field, but not for a type with a caster. Seen stops at a type that contains itself.
+    template <typename T, typename... Seen>
+    consteval bool refers_to_json()
+    {
+        if constexpr (std::same_as<T, std::string_view> || std::same_as<T, const char*> || std::same_as<T, char*> ||
+                      std::same_as<T, yyjson::json_view>)
+            return true;
+        else if constexpr ((std::same_as<T, Seen> || ...))
+            return false;
+        else
+            return []<typename... Ts>(type_list<Ts...>) {
+                return (refers_to_json<std::remove_cv_t<Ts>, T, Seen...>() || ...);
+            }(typename contents<T>::type());
+    }
+
+    // std::is_copy_constructible is also true for a std::vector of a type that cannot be copied.
+    template <typename T, typename... Seen>
+    consteval bool is_copyable()
+    {
+        if constexpr ((std::same_as<T, Seen> || ...))
+            return true;
+        else if constexpr (!std::is_copy_constructible_v<T>)
+            return false;
+        else
+            return []<typename... Ts>(type_list<Ts...>) {
+                return (is_copyable<std::remove_cv_t<Ts>, T, Seen...>() && ...);
+            }(typename contents<T>::type());
+    }
+
+    // MSVC evaluates yyjson::castable for a std::map as false in the constraint of a caster, and it keeps this result
+    // for the rest of the program. Without the check, a type that cannot be read is an error where it is read.
     template <typename T>
-    inline constexpr bool refers_to_json = std::same_as<T, std::string_view> || std::same_as<T, const char*> ||
-                                           std::same_as<T, char*> || std::same_as<T, yyjson::json_view>;
-    template <typename T>
-    inline constexpr bool refers_to_json<const T> = refers_to_json<T>;
-    template <template <typename...> typename Template, typename... Ts>
-    inline constexpr bool refers_to_json<Template<Ts...>> =
-        std::same_as<Template<Ts...>, std::string_view> || (refers_to_json<Ts> || ...);
-    template <typename T, std::size_t N>
-    inline constexpr bool refers_to_json<std::array<T, N>> = refers_to_json<T>;
+    concept readable_value =
+#if defined(_MSC_VER) && !defined(__clang__)
+        true;
+#else
+        yyjson::castable<yyjson::reader::const_value_ref, T>;
+#endif
 
     // The type that is read for a property. A std::optional is read as its content, because presence_type already
     // handles a null that means an absent key. Another null is a value of the content.
@@ -85,22 +178,17 @@ struct yyjson::caster<Property>
     // std::cref avoids a copy. The reference that another getter returns can become invalid when a getter is called
     // again.
     static auto to_json(const Property& property)
-    requires (!std::is_array_v<value_type>)
     {
         if constexpr (decltype(cpp_property::detail::holds_its_value(property))::value ||
-                      (std::is_lvalue_reference_v<decltype(property())> && !std::is_copy_constructible_v<value_type>))
+                      (std::is_lvalue_reference_v<decltype(property())> &&
+                       !cpp_property::detail::is_copyable<value_type>()))
             return std::cref(property());
         else
             return property();
     }
-    static void to_json(yyjson::array_emitter& out, const Property& property)
-    requires std::is_array_v<value_type>
-    {
-        cpp_property::detail::write_array(out, property());
-    }
     static void from_json(Property& property, typename source::type value)
-    requires (!std::is_array_v<value_type>) && (!cpp_property::detail::refers_to_json<value_type>) &&
-             yyjson::castable<yyjson::reader::const_value_ref, typename source::type> &&
+    requires (!cpp_property::detail::refers_to_json<value_type>()) &&
+             cpp_property::detail::readable_value<typename source::type> &&
              requires { property = source::convert(value); }
     {
         property = source::convert(value);
@@ -111,6 +199,17 @@ struct yyjson::caster<Property>
     }
     {
         return yyjson::caster<value_type>::should_omit(property());
+    }
+};
+
+// cpp-yyjson inspects a caster by the address of to_json, so a caster has only one.
+template <cpp_property::property_type Property>
+requires std::is_array_v<cpp_property::value_t<Property>>
+struct yyjson::caster<Property>
+{
+    static void to_json(yyjson::array_emitter& out, const Property& property)
+    {
+        cpp_property::detail::write_array(out, property());
     }
 };
 

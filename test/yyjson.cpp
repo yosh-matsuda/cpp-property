@@ -73,6 +73,24 @@ namespace yyjson_test
     {
         std::vector<std::optional<std::string_view>> prop_auto(texts) = {};
     };
+    struct DerivedTexts : std::vector<std::string_view>
+    {
+    };
+    template <typename T>
+    struct Holds
+    {
+        T prop_auto(value) = {};
+    };
+    template <typename>
+    struct Tagged
+    {
+        int number = 1;
+    };
+    struct MoveOnlyElements
+    {
+        std::vector<std::unique_ptr<int>> elements = {};
+        prop_get(view)->const std::vector<std::unique_ptr<int>>& { return elements; }
+    };
     class Unreadable
     {
         int number_ = 1;
@@ -138,7 +156,13 @@ inline constexpr auto yyjson::annotations<SharedBuffer> = yyjson::annotate(yyjso
 
 // yyjson::read would return references to destroyed text
 static_assert(yyjson::writable<Texts> && !yyjson::readable<Texts> && !yyjson::readable<TextList>);
-static_assert(!yyjson::readable<HoldsUnreadable> && yyjson::readable<Node> && yyjson::readable<Parameters>);
+static_assert(!yyjson::readable<Holds<DerivedTexts>> && yyjson::readable<Holds<Tagged<std::string_view>>>);
+static_assert(yyjson::readable<Node> && yyjson::readable<Parameters>);
+#if !defined(_MSC_VER) || defined(__clang__)
+static_assert(!yyjson::readable<HoldsUnreadable>);
+#endif
+// cpp-yyjson needs the address to check the annotations of a field at compile time
+static_assert(requires { &yyjson::caster<decltype(Strict::a)>::to_json; });
 
 TEST(Yyjson, Write)
 {
@@ -214,6 +238,9 @@ TEST(Yyjson, WriteReferencesOfGetters)
               std::string(yyjson::write(tree)));
     EXPECT_EQ(R"({"text":[97,98,99,100],"copy":[97,98,99,100],"matrix":[[1,2],[3,4]],"rows":[[1,2],[3,4]]})",
               std::string(yyjson::write(Arrays())));
+    MoveOnlyElements pointers;
+    pointers.elements.push_back(std::make_unique<int>(1));
+    EXPECT_EQ(R"({"elements":[1],"view":[1]})", std::string(yyjson::write(pointers)));
 }
 
 TEST(Yyjson, NullAsValue)
