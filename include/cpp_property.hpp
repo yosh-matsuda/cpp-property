@@ -496,7 +496,9 @@ namespace cpp_property::detail
 #endif
 
     template <typename Owner, typename Access>
-    class copy_mark : trivially_assigned<copy_mark<Owner, Access>>
+    class copy_mark;
+    template <typename Owner, typename Access>
+    class copy_mark<Owner*, Access> : trivially_assigned<copy_mark<Owner*, Access>>
     {
         friend Owner;
 
@@ -752,6 +754,9 @@ namespace cpp_property::detail
     struct stream_access;
     template <typename Owner, typename Access>
     class property;
+    // The argument for the owner is a pointer, because such a property holds no value of its owner. Libraries that look
+    // for recursive types in template arguments need this. The type of prop_get cannot name its value, which can be of
+    // the type of the owner, so it has the owner itself.
     template <typename Owner, typename Access, typename Value>
     class auto_field;
     template <typename Owner, typename Access, typename Value>
@@ -764,11 +769,11 @@ namespace cpp_property::detail
     template <typename Owner, typename Access>
     inline constexpr bool is_property_v<property<Owner, Access>> = true;
     template <typename Owner, typename Access, typename Value>
-    inline constexpr bool is_property_v<auto_field<Owner, Access, Value>> = true;
+    inline constexpr bool is_property_v<auto_field<Owner*, Access, Value>> = true;
     template <typename Owner, typename Access, typename Value>
-    inline constexpr bool is_property_v<auto_property<Owner, Access, Value>> = true;
+    inline constexpr bool is_property_v<auto_property<Owner*, Access, Value>> = true;
     template <typename Owner, typename Access, typename Value>
-    inline constexpr bool is_property_v<restricted_property<Owner, Access, Value>> = true;
+    inline constexpr bool is_property_v<restricted_property<Owner*, Access, Value>> = true;
 
     template <typename T>
     concept property_type = is_property_v<std::remove_cvref_t<T>>;
@@ -1582,9 +1587,10 @@ namespace cpp_property::detail
     template <typename Owner, typename Access, typename Associated>
     using property_of_field_t =
         std::conditional_t<std::same_as<typename Access::accessors, get_and_set>,
-                           auto_property<Owner, Access, Associated>, restricted_property<Owner, Access, Associated>>;
+                           auto_property<Owner*, Access, Associated>, restricted_property<Owner*, Access, Associated>>;
     template <typename Owner, typename Access, typename Associated>
-    class auto_field : public property_operators<property_of_field_t<Owner, Access, Associated>, Owner, Access>
+    class auto_field<Owner*, Access, Associated>
+        : public property_operators<property_of_field_t<Owner, Access, Associated>, Owner, Access>
     {
         using ValueType = typename Access::field_type;
         static_assert(std::is_object_v<ValueType> && std::same_as<ValueType, std::remove_cv_t<ValueType>>,
@@ -1668,12 +1674,12 @@ namespace cpp_property::detail
 
     // The property of prop_auto. It holds its value, which is the `field` of its setter.
     template <typename Owner, typename Access, typename Associated>
-    class auto_property : public auto_field<Owner, Access, Associated>
+    class auto_property<Owner*, Access, Associated> : public auto_field<Owner*, Access, Associated>
     {
         using ValueType = typename Access::field_type;
 
         using Operators = property_operators<auto_property, Owner, Access>;
-        using Field = auto_field<Owner, Access, Associated>;
+        using Field = auto_field<Owner*, Access, Associated>;
         friend Operators;
         friend stream_access;
         friend Owner;
@@ -1858,11 +1864,11 @@ namespace cpp_property::detail
     // The property of prop_auto(name, get) and prop_auto(name, get, private set). Nobody or only the owner can modify
     // it. It has no setter, so the assignment of the owner is trivial.
     template <typename Owner, typename Access, typename Associated>
-    class restricted_property : public auto_field<Owner, Access, Associated>
+    class restricted_property<Owner*, Access, Associated> : public auto_field<Owner*, Access, Associated>
     {
         using ValueType = typename Access::field_type;
         using Operators = property_operators<restricted_property, Owner, Access>;
-        using Field = auto_field<Owner, Access, Associated>;
+        using Field = auto_field<Owner*, Access, Associated>;
         friend Operators;
         friend Owner;
 
@@ -2415,38 +2421,38 @@ namespace cpp_property::detail
         return left() == right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o == p(); }
-    constexpr bool operator==(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o == p(); }
+    constexpr bool operator==(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left == right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { p() == o; }
-    constexpr bool operator==(const auto_field<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { p() == o; }
+    constexpr bool operator==(const auto_field<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() == right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o == p(); }
-    constexpr bool operator==(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o == p(); }
+    constexpr bool operator==(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left == right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { p() == o; }
-    constexpr bool operator==(const auto_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { p() == o; }
+    constexpr bool operator==(const auto_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() == right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o == p(); }
-    constexpr bool operator==(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o == p(); }
+    constexpr bool operator==(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left == right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { p() == o; }
-    constexpr bool operator==(const restricted_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { p() == o; }
+    constexpr bool operator==(const restricted_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() == right;
     }
@@ -2463,38 +2469,38 @@ namespace cpp_property::detail
         return left() != right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o != p(); }
-    constexpr bool operator!=(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o != p(); }
+    constexpr bool operator!=(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left != right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { p() != o; }
-    constexpr bool operator!=(const auto_field<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { p() != o; }
+    constexpr bool operator!=(const auto_field<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() != right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o != p(); }
-    constexpr bool operator!=(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o != p(); }
+    constexpr bool operator!=(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left != right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { p() != o; }
-    constexpr bool operator!=(const auto_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { p() != o; }
+    constexpr bool operator!=(const auto_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() != right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o != p(); }
-    constexpr bool operator!=(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o != p(); }
+    constexpr bool operator!=(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left != right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { p() != o; }
-    constexpr bool operator!=(const restricted_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { p() != o; }
+    constexpr bool operator!=(const restricted_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() != right;
     }
@@ -2511,38 +2517,38 @@ namespace cpp_property::detail
         return left() < right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o < p(); }
-    constexpr bool operator<(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o < p(); }
+    constexpr bool operator<(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left < right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { p() < o; }
-    constexpr bool operator<(const auto_field<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { p() < o; }
+    constexpr bool operator<(const auto_field<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() < right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o < p(); }
-    constexpr bool operator<(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o < p(); }
+    constexpr bool operator<(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left < right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { p() < o; }
-    constexpr bool operator<(const auto_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { p() < o; }
+    constexpr bool operator<(const auto_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() < right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o < p(); }
-    constexpr bool operator<(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o < p(); }
+    constexpr bool operator<(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left < right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { p() < o; }
-    constexpr bool operator<(const restricted_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { p() < o; }
+    constexpr bool operator<(const restricted_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() < right;
     }
@@ -2559,38 +2565,38 @@ namespace cpp_property::detail
         return left() > right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o > p(); }
-    constexpr bool operator>(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o > p(); }
+    constexpr bool operator>(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left > right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { p() > o; }
-    constexpr bool operator>(const auto_field<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { p() > o; }
+    constexpr bool operator>(const auto_field<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() > right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o > p(); }
-    constexpr bool operator>(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o > p(); }
+    constexpr bool operator>(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left > right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { p() > o; }
-    constexpr bool operator>(const auto_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { p() > o; }
+    constexpr bool operator>(const auto_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() > right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o > p(); }
-    constexpr bool operator>(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o > p(); }
+    constexpr bool operator>(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left > right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { p() > o; }
-    constexpr bool operator>(const restricted_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { p() > o; }
+    constexpr bool operator>(const restricted_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() > right;
     }
@@ -2607,38 +2613,38 @@ namespace cpp_property::detail
         return left() <= right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o <= p(); }
-    constexpr bool operator<=(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o <= p(); }
+    constexpr bool operator<=(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left <= right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { p() <= o; }
-    constexpr bool operator<=(const auto_field<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { p() <= o; }
+    constexpr bool operator<=(const auto_field<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() <= right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o <= p(); }
-    constexpr bool operator<=(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o <= p(); }
+    constexpr bool operator<=(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left <= right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { p() <= o; }
-    constexpr bool operator<=(const auto_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { p() <= o; }
+    constexpr bool operator<=(const auto_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() <= right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o <= p(); }
-    constexpr bool operator<=(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o <= p(); }
+    constexpr bool operator<=(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left <= right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { p() <= o; }
-    constexpr bool operator<=(const restricted_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { p() <= o; }
+    constexpr bool operator<=(const restricted_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() <= right;
     }
@@ -2655,38 +2661,38 @@ namespace cpp_property::detail
         return left() >= right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o >= p(); }
-    constexpr bool operator>=(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o >= p(); }
+    constexpr bool operator>=(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left >= right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { p() >= o; }
-    constexpr bool operator>=(const auto_field<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { p() >= o; }
+    constexpr bool operator>=(const auto_field<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() >= right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o >= p(); }
-    constexpr bool operator>=(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o >= p(); }
+    constexpr bool operator>=(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left >= right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { p() >= o; }
-    constexpr bool operator>=(const auto_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { p() >= o; }
+    constexpr bool operator>=(const auto_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() >= right;
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o >= p(); }
-    constexpr bool operator>=(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o >= p(); }
+    constexpr bool operator>=(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left >= right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { p() >= o; }
-    constexpr bool operator>=(const restricted_property<Owner, Access, Value>& left, const std::optional<T>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { p() >= o; }
+    constexpr bool operator>=(const restricted_property<Owner*, Access, Value>& left, const std::optional<T>& right)
     {
         return left() >= right;
     }
@@ -2697,20 +2703,20 @@ namespace cpp_property::detail
         return left <=> right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_field<Owner, Access, Value>& p) { o <=> p(); }
-    constexpr auto operator<=>(const std::optional<T>& left, const auto_field<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_field<Owner*, Access, Value>& p) { o <=> p(); }
+    constexpr auto operator<=>(const std::optional<T>& left, const auto_field<Owner*, Access, Value>& right)
     {
         return left <=> right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const auto_property<Owner, Access, Value>& p) { o <=> p(); }
-    constexpr auto operator<=>(const std::optional<T>& left, const auto_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const auto_property<Owner*, Access, Value>& p) { o <=> p(); }
+    constexpr auto operator<=>(const std::optional<T>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left <=> right();
     }
     template <typename T, typename Owner, typename Access, typename Value>
-    requires requires(const std::optional<T>& o, const restricted_property<Owner, Access, Value>& p) { o <=> p(); }
-    constexpr auto operator<=>(const std::optional<T>& left, const restricted_property<Owner, Access, Value>& right)
+    requires requires(const std::optional<T>& o, const restricted_property<Owner*, Access, Value>& p) { o <=> p(); }
+    constexpr auto operator<=>(const std::optional<T>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left <=> right();
     }
@@ -2748,30 +2754,30 @@ namespace cpp_property::detail
         return left == right();
     }
     template <typename Owner, typename Access, typename Value, typename T, typename E>
-    requires is_expected_v<value_t<auto_property<Owner, Access, Value>>> &&
-             requires(const auto_property<Owner, Access, Value>& p, const std::expected<T, E>& e) { p() == e; }
-    constexpr bool operator==(const auto_property<Owner, Access, Value>& left, const std::expected<T, E>& right)
+    requires is_expected_v<value_t<auto_property<Owner*, Access, Value>>> &&
+             requires(const auto_property<Owner*, Access, Value>& p, const std::expected<T, E>& e) { p() == e; }
+    constexpr bool operator==(const auto_property<Owner*, Access, Value>& left, const std::expected<T, E>& right)
     {
         return left() == right;
     }
     template <typename Owner, typename Access, typename Value, typename T, typename E>
-    requires is_expected_v<value_t<auto_property<Owner, Access, Value>>> &&
-             requires(const auto_property<Owner, Access, Value>& p, const std::expected<T, E>& e) { e == p(); }
-    constexpr bool operator==(const std::expected<T, E>& left, const auto_property<Owner, Access, Value>& right)
+    requires is_expected_v<value_t<auto_property<Owner*, Access, Value>>> &&
+             requires(const auto_property<Owner*, Access, Value>& p, const std::expected<T, E>& e) { e == p(); }
+    constexpr bool operator==(const std::expected<T, E>& left, const auto_property<Owner*, Access, Value>& right)
     {
         return left == right();
     }
     template <typename Owner, typename Access, typename Value, typename T, typename E>
-    requires is_expected_v<value_t<restricted_property<Owner, Access, Value>>> &&
-             requires(const restricted_property<Owner, Access, Value>& p, const std::expected<T, E>& e) { p() == e; }
-    constexpr bool operator==(const restricted_property<Owner, Access, Value>& left, const std::expected<T, E>& right)
+    requires is_expected_v<value_t<restricted_property<Owner*, Access, Value>>> &&
+             requires(const restricted_property<Owner*, Access, Value>& p, const std::expected<T, E>& e) { p() == e; }
+    constexpr bool operator==(const restricted_property<Owner*, Access, Value>& left, const std::expected<T, E>& right)
     {
         return left() == right;
     }
     template <typename Owner, typename Access, typename Value, typename T, typename E>
-    requires is_expected_v<value_t<restricted_property<Owner, Access, Value>>> &&
-             requires(const restricted_property<Owner, Access, Value>& p, const std::expected<T, E>& e) { e == p(); }
-    constexpr bool operator==(const std::expected<T, E>& left, const restricted_property<Owner, Access, Value>& right)
+    requires is_expected_v<value_t<restricted_property<Owner*, Access, Value>>> &&
+             requires(const restricted_property<Owner*, Access, Value>& p, const std::expected<T, E>& e) { e == p(); }
+    constexpr bool operator==(const std::expected<T, E>& left, const restricted_property<Owner*, Access, Value>& right)
     {
         return left == right();
     }
@@ -2886,7 +2892,7 @@ struct std::basic_common_reference<P, Q, PQualifier, QQualifier>
     }
 
 #define CPP_PROPERTY_MARK_(name)                                                                                       \
-    CPP_PROPERTY_NO_UNIQUE_ADDRESS_ ::cpp_property::detail::copy_mark<cpp_property_owner_##name, cpp_property_access_##name> cpp_property_mark_##name{}
+    CPP_PROPERTY_NO_UNIQUE_ADDRESS_ ::cpp_property::detail::copy_mark<cpp_property_owner_##name*, cpp_property_access_##name> cpp_property_mark_##name{}
 
 // The type of the getter follows the macro, so the property looks it up when it is used.
 #define CPP_PROPERTY_GET_(name)                                                                                        \
@@ -2960,7 +2966,7 @@ struct std::basic_common_reference<P, Q, PQualifier, QQualifier>
         using result_type = const cpp_property_field_##name&;                                                          \
         using accessors = __VA_ARGS__;);                                                                               \
     mark                                                                                                               \
-    ::cpp_property::detail::kind<cpp_property_owner_##name, cpp_property_access_##name, ::cpp_property::detail::associated_t<cpp_property_access_##name>> name
+    ::cpp_property::detail::kind<cpp_property_owner_##name*, cpp_property_access_##name, ::cpp_property::detail::associated_t<cpp_property_access_##name>> name
 
 #define CPP_PROPERTY_SET_OUTSIDE_(name) cpp_property_set_##name(CPP_PROPERTY_VALUE_(name), CPP_PROPERTY_FIELD_(name))
 #define CPP_PROPERTY_SET_OUTSIDE_CUSTOM_(name, ...) cpp_property_set_##name(__VA_ARGS__, CPP_PROPERTY_FIELD_(name))
