@@ -440,7 +440,7 @@ int main()
 *   A property is written as its value and read with its setter, which can throw. A property without a public setter can only be written.
 *   `std::optional` works as in a field: the key can be absent, also with `yyjson::strict`. `null` means that it is absent and does not call the setter, and `yyjson::strict` rejects it.
 *   `yyjson::read_into` and `yyjson::merge_into` also assign default values with the setters. A setter that rejects the default value of its property throws. `yyjson::read` does not have this step.
-*   A property cannot be read if its type refers to text of the JSON, such as `std::string_view` or `std::vector<const char*>`. A structure with such a member compiles as the type of a property, but its text does not exist any more after `yyjson::read`.
+*   A property cannot be read if its type refers to text of the JSON, such as `std::string_view` or `std::vector<const char*>`. A structure with such a member is an error at compile time where it is read, although `yyjson::readable` is true.
 *   The class must be an aggregate, as for the reflection of cpp-yyjson without properties: no constructors, private members or virtual functions.
 *   Without the reflection of C++26, a class can have up to 100 members. A property that can have a setter and a property of `prop_get` count as two. The limit is lower for a small class: `8 * sizeof(A)`. For example, a class with nothing but five `prop_get` cannot be written.
 

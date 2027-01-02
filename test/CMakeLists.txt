@@ -79,6 +79,17 @@ if(CPP_PROPERTY_BUILD_TEST)
         target_link_libraries("${PROJECT_NAME}_yyjson_test"
             PRIVATE ${PROJECT_NAME} cpp_yyjson::cpp_yyjson GTest::gtest GTest::gtest_main)
         add_test(NAME Yyjson COMMAND "${PROJECT_NAME}_yyjson_test")
+
+        # the same file with a type that must be rejected
+        add_library("${PROJECT_NAME}_yyjson_fail" OBJECT EXCLUDE_FROM_ALL yyjson.cpp)
+        target_link_libraries("${PROJECT_NAME}_yyjson_fail"
+            PRIVATE ${PROJECT_NAME} cpp_yyjson::cpp_yyjson GTest::gtest)
+        target_compile_definitions("${PROJECT_NAME}_yyjson_fail" PRIVATE CPP_PROPERTY_YYJSON_FAIL)
+        add_test(NAME CompileFail.Yyjson
+            COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target "${PROJECT_NAME}_yyjson_fail" --config $<CONFIG>)
+        set_tests_properties(CompileFail.Yyjson PROPERTIES
+            PASS_REGULAR_EXPRESSION "error.*the value refers to text of the JSON"
+            RESOURCE_LOCK build_directory)
     endif()
 
     find_package(Python3 COMPONENTS Interpreter)

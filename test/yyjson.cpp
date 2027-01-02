@@ -91,6 +91,33 @@ namespace yyjson_test
         std::vector<std::unique_ptr<int>> elements = {};
         prop_get(view)->const std::vector<std::unique_ptr<int>>& { return elements; }
     };
+    struct Checked
+    {
+        int prop_auto(level) = 1;
+    };
+    struct HoldsText
+    {
+        std::string_view text = "";
+    };
+    struct ReadOnly
+    {
+        int prop_auto(number, get) = 1;
+    };
+    struct Wrapper
+    {
+        Checked prop_auto(value) = {};
+    };
+    struct GetterOfChildren
+    {
+        int prop_auto(depth) = 0;
+        prop_get(children)->std::vector<GetterOfChildren>
+        {
+            if (depth == 0) return {};
+            GetterOfChildren child;
+            child.depth = depth - 1;
+            return {child};
+        }
+    };
     class Unreadable
     {
         int number_ = 1;
@@ -140,16 +167,15 @@ namespace yyjson_test
         }
         int calls = 0;
     };
-    struct Checked
-    {
-        int prop_auto(level) = 1;
-    };
 }  // namespace yyjson_test
 using namespace yyjson_test;
 
 template <>
 inline constexpr auto yyjson::annotations<Checked> =
     yyjson::annotate(yyjson::field("level", yyjson::minimum(0), yyjson::rename("lv")));
+
+template <>
+inline constexpr auto yyjson::annotations<Wrapper> = yyjson::annotate(yyjson::transparent);
 
 template <>
 inline constexpr auto yyjson::annotations<SharedBuffer> = yyjson::annotate(yyjson::field("nested", yyjson::skip));
@@ -159,8 +185,10 @@ static_assert(yyjson::writable<Texts> && !yyjson::readable<Texts> && !yyjson::re
 static_assert(!yyjson::readable<Holds<DerivedTexts>> && yyjson::readable<Holds<Tagged<std::string_view>>>);
 static_assert(yyjson::readable<Node> && yyjson::readable<Parameters>);
 #if !defined(_MSC_VER) || defined(__clang__)
-static_assert(!yyjson::readable<HoldsUnreadable>);
+static_assert(!yyjson::readable<HoldsUnreadable> && !yyjson::readable<Holds<ReadOnly>>);
 #endif
+// cpp-yyjson does not check a recursive type, and a property does not make its owner one
+static_assert(!yyjson::castable<yyjson::reader::const_value_ref, ReadOnly>);
 // cpp-yyjson needs the address to check the annotations of a field at compile time
 static_assert(requires { &yyjson::caster<decltype(Strict::a)>::to_json; });
 
@@ -238,6 +266,10 @@ TEST(Yyjson, WriteReferencesOfGetters)
               std::string(yyjson::write(tree)));
     EXPECT_EQ(R"({"text":[97,98,99,100],"copy":[97,98,99,100],"matrix":[[1,2],[3,4]],"rows":[[1,2],[3,4]]})",
               std::string(yyjson::write(Arrays())));
+    GetterOfChildren parent;
+    parent.depth = 1;
+    EXPECT_EQ(R"({"depth":1,"children":[{"depth":0,"children":[]}]})", std::string(yyjson::write(parent)));
+    EXPECT_EQ(R"({"lv":1})", std::string(yyjson::object(Wrapper()).write()));
     MoveOnlyElements pointers;
     pointers.elements.push_back(std::make_unique<int>(1));
     EXPECT_EQ(R"({"elements":[1],"view":[1]})", std::string(yyjson::write(pointers)));
@@ -261,4 +293,8 @@ TEST(Yyjson, AssignmentAfterReadIntoCallsSetter)
     target.x = other.x;
     EXPECT_EQ(1, target.calls);
 }
+
+#ifdef CPP_PROPERTY_YYJSON_FAIL
+auto text_of_destroyed_json() { return yyjson::read<Holds<HoldsText>>(R"({"value":{"text":"a"}})"); }
+#endif
 // NOLINTEND

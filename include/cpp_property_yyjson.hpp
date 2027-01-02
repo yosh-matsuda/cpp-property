@@ -122,7 +122,7 @@ namespace cpp_property::detail
     }
 
     // MSVC evaluates yyjson::castable for a std::map as false in the constraint of a caster, and it keeps this result
-    // for the rest of the program. Without the check, a type that cannot be read is an error where it is read.
+    // for the rest of the program. Without the check, a type that cannot be read fails at the assertion in from_json.
     template <typename T>
     concept readable_value =
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -150,7 +150,7 @@ namespace cpp_property::detail
     };
 
     template <typename Owner, typename Access, typename Associated>
-    auto holds_its_value(const auto_field<Owner, Access, Associated>&) -> std::true_type;
+    auto holds_its_value(const auto_field<Owner*, Access, Associated>&) -> std::true_type;
     auto holds_its_value(...) -> std::false_type;
 
     template <typename T, std::size_t N>
@@ -191,6 +191,9 @@ struct yyjson::caster<Property>
              cpp_property::detail::readable_value<typename source::type> &&
              requires { property = source::convert(value); }
     {
+        // finds also a structure with a member that refers to the JSON, but cannot be a constraint of a recursive type
+        static_assert(yyjson::readable<value_type>,
+                      "the value refers to text of the JSON or contains a type that cannot be read");
         property = source::convert(value);
     }
     static bool should_omit(const Property& property)
